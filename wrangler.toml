@@ -1,0 +1,13 @@
+# ade-metrics (story A57b): the collector for ade's daily usage numbers. The owner deploys it; see README.md.
+name = "ade-metrics"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true   # served at https://ade-metrics.<account>.workers.dev only: no route, no custom domain
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ade-metrics"
+database_id = "PLACEHOLDER-the-owner-pastes-the-id-from-wrangler-d1-create"   # PLACEHOLDER: see README.md, Deploy
+
+[observability]
+enabled = false   # no request logs: they would hold IP addresses

@@ -1,0 +1,12 @@
+{
+  "name": "ade-metrics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The collector for ade's anonymous daily usage numbers: a Cloudflare Worker and a D1 database.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test"
+  }
+}
