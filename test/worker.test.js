@@ -1,5 +1,6 @@
-// Story A57b, AC 1-4: the Worker at POST /v1/day. env.DB is a fake that records prepare, bind and batch, and runs
-// each batch in one transaction on Node's built-in SQLite, loaded with the real migration.
+// Story A57b, AC 1-4 (and review F6: a failed store is 503): the Worker at POST /v1/day. env.DB is a fake that
+// records prepare, bind and batch, and runs each batch in one transaction on Node's built-in SQLite, loaded with the
+// real migration.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -9,6 +10,7 @@ import { isV1 } from "../src/v1.js";
 
 const ROOT = new URL("../", import.meta.url);
 const MIGRATION = readFileSync(new URL("migrations/0001_init.sql", ROOT), "utf8");
+const CONTRACT = readFileSync(new URL(".ade/context/collector-v1.md", ROOT), "utf8");
 const ORIGIN = "https://ade-metrics.example.workers.dev";
 const INSTALL = "7c1f0b9e4a2d4c6e8f10a3b5c7d9e1f2";
 const OPUS = { hub: "a41e09c2b7d35f18", model: "claude-opus-5-5", input: 120345, output: 45012, cache_write: 300120, cache_read: 4501234 };
@@ -57,10 +59,23 @@ test("accepts_a_day", async () => {
   assert.deepEqual(empty.rows("install_day"), [{ install: INSTALL, day: "2026-12-07", ade: "0.2.22", os: "linux", hubs: 0 }]);
   assert.deepEqual(empty.rows("usage_day"), []);
 
-  const full = fakeDB();   // a body of exactly 8192 bytes is still taken
+  const full = fakeDB();   // a body of exactly 65536 bytes is still taken
   const text = JSON.stringify(day());
-  assert.equal((await send(full, post(text + " ".repeat(8192 - text.length)))).status, 204);
+  assert.equal((await send(full, post(text + " ".repeat(65536 - text.length)))).status, 204);
   assert.equal(full.rows("usage_day").length, 2);
+
+  const largest = fakeDB();   // the largest v1 day: 200 entries, 40-character models, every count at the cap
+  const big = day({ ade: "9999.9999.9999", hubs: 1000, usage: Array.from({ length: 200 }, (_, i) =>
+    ({ hub: i.toString(16).padStart(16, "0"), model: "claude-" + "a".repeat(40), input: 1e12, output: 1e12, cache_write: 1e12, cache_read: 1e12 })) });
+  assert.equal((await send(largest, big)).status, 204);
+  assert.equal(largest.rows("usage_day").length, 200);
+  assert.deepEqual(largest.rows("usage_day"), usageRows(big), "the counts are kept whole");
+
+  const sample = fakeDB();   // the contract's sample day, which the README's deploy check sends
+  const json = /```json\n([\s\S]*?)```/.exec(CONTRACT);
+  assert.ok(json, "the contract has a sample day");
+  assert.equal((await send(sample, post(json[1]))).status, 204);
+  assert.equal(sample.rows("install_day").length, 1);
 });
 
 test("resend_replaces", async () => {
@@ -92,14 +107,15 @@ test("refuses_bad_input", async () => {
   const use = (over) => day({ usage: [{ ...OPUS, ...over }] });
   const without = (key) => { const d = day(); delete d[key]; return d; };
   const text = JSON.stringify(day());
+  const many = (n) => day({ usage: Array.from({ length: n }, (_, i) => ({ ...OPUS, hub: i.toString(16).padStart(16, "0") })) });
   const cases = [
     ["GET", 404, post(undefined, "/v1/day", "GET")],
     ["PUT", 404, post(day(), "/v1/day", "PUT")],
     ["root path", 404, post(day(), "/")],
     ["other path", 404, post(day(), "/v1/days")],
     ["trailing slash", 404, post(day(), "/v1/day/")],
-    ["8193 bytes", 413, post(text + " ".repeat(8193 - text.length))],
-    ["4097 two-byte characters (8194 bytes)", 413, post("é".repeat(4097))],
+    ["65537 bytes", 413, post(text + " ".repeat(65537 - text.length))],
+    ["32769 two-byte characters (65538 bytes)", 413, post("é".repeat(32769))],
     ["no body", 400, post(undefined)],
     ["not JSON", 400, post("{")],
     ["not UTF-8", 400, post(new Uint8Array([0x7b, 0xff, 0x7d]))],
@@ -121,6 +137,7 @@ test("refuses_bad_input", async () => {
     ["count is a string", 400, use({ input: "5" })],
     ["count is a fraction", 400, use({ output: 1.5 })],
     ["count is past 2^53", 400, use({ cache_read: 2 ** 53 })],
+    ["count is past 10^12", 400, use({ input: 1e12 + 1 })],
     ["install is a number", 400, day({ install: 12345678901234567890123456789012 })],
     ["hub is a number", 400, use({ hub: 1234567890123456 })],
     ["model is an array", 400, use({ model: ["other"] })],
@@ -152,7 +169,7 @@ test("refuses_bad_input", async () => {
     ["ade 0.2.22-rc1", 400, day({ ade: "0.2.22-rc1" })],
     ["ade is a number", 400, day({ ade: 0.2 })],
     ["a hub and model twice", 400, day({ usage: [OPUS, { ...OPUS, input: 1 }] })],
-    ["201 small usage entries", 400, day({ usage: Array(201).fill(0) })],
+    ["201 usage entries", 400, many(201)],
   ];
   for (const [name, status, body] of cases) {
     const db = fakeDB();
@@ -161,10 +178,17 @@ test("refuses_bad_input", async () => {
     assert.deepEqual(db.calls, [], `${name}: nothing prepared, bound or written`);
     assert.deepEqual([db.rows("install_day"), db.rows("usage_day")], [[], []], name);
   }
-  // 201 real entries cannot fit in 8192 bytes, so the 200 cap is checked on the v1 check itself too.
-  const many = (n) => day({ usage: Array.from({ length: n }, (_, i) => ({ ...OPUS, hub: i.toString(16).padStart(16, "0") })) });
-  assert.equal(isV1(many(200)), true);
+  assert.equal(isV1(many(200)), true, "200 entries are a valid day: 201 are refused by the cap alone");
   assert.equal(isV1(many(201)), false);
+});
+
+test("db_failure_is_503", async () => {
+  const db = fakeDB();
+  db.batch = async () => { throw new Error("D1_ERROR: the database is unavailable"); };
+  const res = await send(db, day());
+  assert.equal(res.status, 503);
+  assert.equal(await res.text(), "");
+  assert.deepEqual([db.rows("install_day"), db.rows("usage_day")], [[], []], "nothing is stored");
 });
 
 test("never_reads_ip", async () => {

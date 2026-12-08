@@ -8,7 +8,7 @@ CREATE TABLE install_day (
   os TEXT NOT NULL,           -- macos or linux
   hubs INTEGER NOT NULL,      -- how many hubs the install has
   PRIMARY KEY (install, day)
-);
+) WITHOUT ROWID;
 
 -- One row per install, day, hub and model.
 CREATE TABLE usage_day (
@@ -21,4 +21,4 @@ CREATE TABLE usage_day (
   cache_write INTEGER NOT NULL,
   cache_read INTEGER NOT NULL,
   PRIMARY KEY (install, day, hub, model)
-);
+) WITHOUT ROWID;

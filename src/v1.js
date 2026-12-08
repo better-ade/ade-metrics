@@ -2,7 +2,7 @@
 const DAY_KEYS = "ade,day,hubs,install,os,usage,v";
 const USE_KEYS = "cache_read,cache_write,hub,input,model,output";
 const OS = ["macos", "linux"];   // the values ade sends
-const MAX_HUBS = 1000, MAX_USAGE = 200;
+const MAX_HUBS = 1000, MAX_USAGE = 200, MAX_COUNT = 1e12;   // a SUM overflows only past 9 million rows at the cap
 const INSTALL = /^[0-9a-f]{32}$/, HUB = /^[0-9a-f]{16}$/;
 const VERSION = /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/;
 const MODEL = /^(?:claude-[a-z0-9.-]{1,40}|other)$/;
@@ -10,7 +10,7 @@ const DAY = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
 
 const only = (o, keys) => o !== null && typeof o === "object" && !Array.isArray(o) && Object.keys(o).sort().join() === keys;
 const text = (re, s) => typeof s === "string" && re.test(s);
-const count = (n) => Number.isSafeInteger(n) && n >= 0;
+const count = (n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT;
 
 function isDay(s) {   // a real calendar day
   const m = typeof s === "string" && DAY.exec(s);

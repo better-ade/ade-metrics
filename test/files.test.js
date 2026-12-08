@@ -13,7 +13,7 @@ function schema() {   // the migration, applied to an empty SQLite database
   db.exec(read("migrations/0001_init.sql"));
   const info = (table) => db.prepare(`PRAGMA table_info(${table})`).all();
   return {
-    objects: db.prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_autoindex_%' ORDER BY name").all().map(r => ({ ...r })),
+    objects: db.prepare("SELECT type, name FROM sqlite_schema ORDER BY name").all().map(r => ({ ...r })),
     columns: (table) => info(table).map(c => c.name),
     key: (table) => info(table).filter(c => c.pk > 0).sort((a, b) => a.pk - b.pk).map(c => c.name),
     count: (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,
@@ -30,6 +30,8 @@ test("schema_is_the_allow_list", () => {
   assert.deepEqual(s.columns("usage_day"), USAGE_DAY);
   assert.deepEqual(s.key("usage_day"), ["install", "day", "hub", "model"]);
   assert.deepEqual([s.count("install_day"), s.count("usage_day")], [0, 0], "the migration writes no rows");
+  for (const table of ["install_day", "usage_day"])   // WITHOUT ROWID: no hidden rowid keeps the order rows came in
+    assert.throws(() => s.run(`SELECT rowid FROM ${table}`), /no such column: rowid/, `${table} has no rowid`);
 });
 
 test("logs_off", () => {
@@ -58,6 +60,8 @@ test("readme", () => {
   for (const step of ["wrangler login", "wrangler d1 create ade-metrics", "wrangler d1 migrations apply ade-metrics --remote", "wrangler deploy"])
     assert.ok(readme.includes(step), `deploy step: ${step}`);
   assert.match(readme, /`os`[^\n]*`macos`[^\n]*`linux`/, "the os allow-list");
+  assert.match(readme, /never run `wrangler tail`/i, "deploy: no live logs");
+  assert.ok(readme.includes("`d1_migrations`"), "the README names wrangler's own table");
 
   const queries = [...readme.matchAll(/```sql\n([\s\S]*?)```/g)].map(m => m[1].replace(/\s+/g, " "));
   assert.ok(queries.some(q => /COUNT\(/.test(q) && /FROM install_day/.test(q) && /GROUP BY day\b/.test(q)), "a query for daily installs");

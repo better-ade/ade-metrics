@@ -2,7 +2,7 @@
 // is served. Only the method, the URL and the body are read: never the address, any other field, or the time.
 import { isV1 } from "./v1.js";
 
-const MAX_BYTES = 8192;
+const MAX_BYTES = 65536;   // the largest compact v1 day (200 entries, 40-character models, counts at the cap) fits
 const USAGE_ROWS = "INSERT INTO usage_day (install, day, hub, model, input, output, cache_write, cache_read) "
   + "SELECT ?, ?, json_extract(value, '$.hub'), json_extract(value, '$.model'), json_extract(value, '$.input'), "
   + "json_extract(value, '$.output'), json_extract(value, '$.cache_write'), json_extract(value, '$.cache_read') "
@@ -33,12 +33,14 @@ export default {
     try { d = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); } catch { return reply(400); }
     if (!isV1(d)) return reply(400);   // refused whole: nothing is trimmed
     const db = env.DB, key = [d.install, d.day];
-    await db.batch([   // one batch, one transaction: a resend of a day replaces that day
-      db.prepare("DELETE FROM usage_day WHERE install = ? AND day = ?").bind(...key),
-      db.prepare("DELETE FROM install_day WHERE install = ? AND day = ?").bind(...key),
-      db.prepare("INSERT INTO install_day (install, day, ade, os, hubs) VALUES (?, ?, ?, ?, ?)").bind(...key, d.ade, d.os, d.hubs),
-      db.prepare(USAGE_ROWS).bind(...key, JSON.stringify(d.usage)),
-    ]);
+    try {
+      await db.batch([   // one batch, one transaction: a resend of a day replaces that day
+        db.prepare("DELETE FROM usage_day WHERE install = ? AND day = ?").bind(...key),
+        db.prepare("DELETE FROM install_day WHERE install = ? AND day = ?").bind(...key),
+        db.prepare("INSERT INTO install_day (install, day, ade, os, hubs) VALUES (?, ?, ?, ?, ?)").bind(...key, d.ade, d.os, d.hubs),
+        db.prepare(USAGE_ROWS).bind(...key, JSON.stringify(d.usage)),
+      ]);
+    } catch { return reply(503); }   // D1 failed: the batch wrote nothing, and the day can be sent again
     return reply(204);
   },
 };

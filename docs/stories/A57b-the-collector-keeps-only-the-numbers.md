@@ -33,10 +33,11 @@ else: no IP address, no header and no request time.
 2. `resend_replaces`: sending the same install and day again leaves only the new rows.
 3. `refuses_bad_input`: each of these returns its status, and nothing is written:
    - not POST, or not `/v1/day`: 404;
-   - a body over 8192 bytes: 413;
+   - a body over 65536 bytes: 413;
    - not JSON, an unknown key, a wrong type, a `day` that is not `YYYY-MM-DD`, an install that is not 32 hex, a hub
      that is not 16 hex, a model outside `claude-[a-z0-9.-]{1,40}` or "other", a negative count, or more than 200
      usage entries: 400.
+   - a count over 10^12: 400.
 4. `never_reads_ip`:
    - the source never reads `cf-connecting-ip`, `x-forwarded-for`, `x-real-ip` or `request.cf`;
    - it reads no header at all;
