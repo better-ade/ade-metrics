@@ -26,7 +26,7 @@ jobs:
           code=$(sed -n '/```json/,/```$/p' .ade/context/collector-v1.md | sed '1d;$d' \
             | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/v1/day)
           test "$code" = 204
-          docker top collector -eo uid,args | grep -E '^ *1000 +node '
+          docker exec collector grep -E '^Uid:[[:space:]]+1000[[:space:]]+1000' /proc/1/status   # the server dropped root
           docker exec collector node /app/scripts/query.js "SELECT COUNT(*) AS n FROM install_day" | grep -F '{"n":1}'
           docker exec collector node /app/scripts/backup.js /data/backup.db
           docker stop collector
