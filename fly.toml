@@ -1,0 +1,35 @@
+# ade-metrics on Fly.io: one small machine and one volume. The owner creates and deploys it; see docs/runbook.md.
+app = "ade-metrics"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+
+[env]
+  DB_PATH = "/data/collector.db"
+  PORT = "8080"
+
+[mounts]
+  source = "ade_metrics_data"
+  destination = "/data"
+  snapshot_retention = 14
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"   # ade gives up after 5 seconds, so no cold starts
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 40
+    hard_limit = 50
+
+[checks.tcp]
+  type = "tcp"   # no health path: the contract serves POST /v1/day alone
+  port = 8080
+  interval = "30s"
+  grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

@@ -1,7 +1,7 @@
-// Story A57b, AC 5-7: the schema, the Worker's config and the README.
+// Story A57b, AC 5 and 7, and the collector on Fly, AC 8: the schema, the Fly config, the image, README and runbook.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -34,21 +34,35 @@ test("schema_is_the_allow_list", () => {
     assert.throws(() => s.run(`SELECT rowid FROM ${table}`), /no such column: rowid/, `${table} has no rowid`);
 });
 
-test("logs_off", () => {
-  const toml = read("wrangler.toml");
-  const lines = toml.split("\n").map(l => l.replace(/\s+#.*$/, "").replace(/^#.*$/, "").trim()).filter(Boolean);
-  const section = (name) => {   // the key lines of one [section]; "" is the top level
-    const at = name ? lines.indexOf(`[${name}]`) : -1;
-    if (name) assert.ok(at >= 0, `[${name}] is set`);
-    const end = lines.findIndex((l, i) => i > at && l.startsWith("["));
-    return lines.slice(at + 1, end < 0 ? undefined : end);
+const lines = (path) => read(path).split("\n").map(l => l.replace(/\s+#.*$/, "").replace(/^#.*$/, "").trim()).filter(Boolean);
+
+test("fly_config_is_one_small_machine_with_a_volume", () => {
+  const toml = lines("fly.toml");
+  const section = (header) => {   // the key lines of one section; "" is the top level
+    const at = header ? toml.indexOf(header) : -1;
+    if (header) assert.ok(at >= 0, `${header} is set`);
+    const end = toml.findIndex((l, i) => i > at && l.startsWith("["));
+    return toml.slice(at + 1, end < 0 ? undefined : end);
   };
-  assert.ok(section("observability").includes("enabled = false"), "[observability] enabled = false");
-  assert.ok(section("").includes("workers_dev = true"), "workers_dev = true");
-  assert.ok(!lines.some(l => /^(routes?|custom_domain)\s*=/.test(l) || l.includes("custom_domain")), "no routes");
-  assert.doesNotMatch(toml, /logpush/i, "no logpush");
-  assert.ok(!lines.some(l => /^tail_consumers\s*=|^\[\[tail_consumers\]\]/.test(l)), "no tail consumer");
-  assert.ok(!lines.some(l => /^enabled\s*=\s*true/.test(l)), "nothing turns logs back on");
+  const has = (header, ...want) => { for (const w of want) assert.ok(section(header).includes(w), `${header} ${w}`); };
+  has("", 'app = "ade-metrics"', 'kill_signal = "SIGTERM"');
+  has("[env]", 'DB_PATH = "/data/collector.db"', 'PORT = "8080"');
+  has("[mounts]", 'source = "ade_metrics_data"', 'destination = "/data"', "snapshot_retention = 14");
+  has("[http_service]", "internal_port = 8080", "force_https = true", 'auto_stop_machines = "off"', "min_machines_running = 1");
+  has("[http_service.concurrency]", 'type = "requests"', "hard_limit = 50");
+  has("[checks.tcp]", 'type = "tcp"', "port = 8080");   // no health path: the contract serves POST /v1/day alone
+  has("[[vm]]", 'size = "shared-cpu-1x"', 'memory = "256mb"');
+  for (const gone of ["wrangler.toml"]) assert.ok(!existsSync(new URL(`../${gone}`, import.meta.url)), `${gone} is removed`);
+});
+
+test("image_has_the_code_and_installs_nothing", () => {
+  const docker = lines("Dockerfile");
+  assert.equal(docker[0], "FROM node:24-alpine");
+  for (const folder of ["src", "migrations", "scripts"]) assert.ok(docker.includes(`COPY ${folder} ./${folder}`), folder);
+  assert.ok(!docker.some(l => /^RUN\b|^ADD\b|^COPY \. /.test(l)), "no install step, no whole-folder copy");
+  assert.ok(docker.includes('CMD ["node", "--disable-warning=ExperimentalWarning", "src/server.js"]'));
+  const pkg = JSON.parse(read("package.json"));
+  assert.deepEqual([pkg.dependencies, pkg.devDependencies], [undefined, undefined], "no dependencies");
 });
 
 test("readme", () => {
@@ -57,11 +71,15 @@ test("readme", () => {
   for (const column of new Set([...s.columns("install_day"), ...s.columns("usage_day")]))
     assert.ok(readme.includes(`\`${column}\``), `the README lists ${column}`);
   assert.match(readme, /no IP address is kept/i);
-  for (const step of ["wrangler login", "wrangler d1 create ade-metrics", "wrangler d1 migrations apply ade-metrics --remote", "wrangler deploy"])
-    assert.ok(readme.includes(step), `deploy step: ${step}`);
   assert.match(readme, /`os`[^\n]*`macos`[^\n]*`linux`/, "the os allow-list");
-  assert.match(readme, /never run `wrangler tail`/i, "deploy: no live logs");
-  assert.ok(readme.includes("`d1_migrations`"), "the README names wrangler's own table");
+  assert.match(readme, /docs\/runbook\.md/);
+  assert.doesNotMatch(readme, /wrangler|workers\.dev/i);
+
+  const runbook = read("docs/runbook.md");
+  for (const step of ["fly apps create ade-metrics", "fly volumes create ade_metrics_data", "fly deploy --ha=false",
+    "fly certs add metrics.ade.ardata.tech", "fly releases --image", "fly deploy --image", "fly scale count 0",
+    "fly volumes snapshots list", "--snapshot-id", "node /app/scripts/backup.js", "fly ssh sftp get"])
+    assert.ok(runbook.includes(step), `runbook step: ${step}`);
 
   const queries = [...readme.matchAll(/```sql\n([\s\S]*?)```/g)].map(m => m[1].replace(/\s+/g, " "));
   assert.ok(queries.some(q => /COUNT\(/.test(q) && /FROM install_day/.test(q) && /GROUP BY day\b/.test(q)), "a query for daily installs");

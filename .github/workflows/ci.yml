@@ -14,3 +14,20 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm test
+  image:   # build the image and take one day through it, with a root-owned volume as on Fly. Nothing is pushed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t ade-metrics .
+      - run: |
+          docker volume create data
+          docker run -d --name c -p 8080:8080 -v data:/data ade-metrics
+          for i in $(seq 20); do docker logs c 2>&1 | grep -q listening && break; sleep 1; done
+          code=$(sed -n '/```json/,/```$/p' .ade/context/collector-v1.md | sed '1d;$d' \
+            | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/v1/day)
+          test "$code" = 204
+          docker top c -eo uid,comm | grep -E '^1000 +node'
+          docker exec c node /app/scripts/query.js "SELECT COUNT(*) AS n FROM install_day" | grep -F '{"n":1}'
+          docker exec c node /app/scripts/backup.js /data/backup.db
+          docker stop c
+          test "$(docker inspect -f '{{.State.ExitCode}}' c)" = 0
