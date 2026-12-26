@@ -1,19 +1,26 @@
 # ade-metrics: architecture
 
-One Cloudflare Worker and one D1 database. ade (ade-cli, story A57) sends one install's day, its v1 JSON, to
-`POST /v1/day`, after its user said yes. The Worker checks the body against the v1 allow-list and stores it in two
-tables. Nothing else is served or stored: no IP address, no header and no request time.
+One Node 24 process on one Fly.io machine, with a SQLite file on a Fly volume. ade (ade-cli, story A57) sends one
+install's day, its v1 JSON, to `POST /v1/day`, after its user said yes. The handler checks the body against the v1
+allow-list and stores it in two tables. Nothing else is served or stored: no IP address, no header and no request time.
 
-- `src/index.js`: the Worker (`fetch`): method, path, body size, then one D1 batch per day.
+- `src/index.js`: the handler, `fetch(request, env)`: method, path, body size, then one batch per day.
 - `src/v1.js`: the v1 check; any key or value outside v1 refuses the whole body.
-- `migrations/0001_init.sql`: the D1 schema, `install_day` and `usage_day`.
-- `wrangler.toml`: `workers_dev = true`, no routes, logs off. The owner fills in `database_id`.
-- `test/`: `node --test`. `env.DB` is a fake that records `prepare`, `bind` and `batch` and runs each batch on Node's
-  built-in SQLite (`node:sqlite`, Node 24), loaded with the real migration.
+- `src/db.js`: `env.DB` (`prepare`, `bind`, `batch`) over `node:sqlite`; applies the migrations; caps the file's size.
+- `src/http.js`: Node's HTTP server in front of the handler: method, URL and body only; timeouts; no logs.
+- `src/server.js`: the process: hand the volume to the `node` user, open the database, listen, stop cleanly.
+- `scripts/`: read-only queries and a backup copy, run on the machine.
+- `migrations/0001_init.sql`: the schema, `install_day` and `usage_day`.
+- `Dockerfile`, `fly.toml`: one `shared-cpu-1x` machine, 512 MB (not load-tested in a container), never stopped, volume at `/data`.
+- `test/`: `node --test`.
 - `.ade/context/collector-v1.md`: the contract ade-cli sends to.
 
-Plain JS with no dependencies. `wrangler` is the owner's tool, not part of the repo, and only the owner deploys
-(README.md, Deploy).
+The handler was written for a Cloudflare Worker and D1, and was never deployed there. It kept its interface, so `db.js`
+and `http.js` stand in for the two things the platform gave it. One volume belongs to one machine: a second machine
+would have its own database, so it stays at one. Moving past that means a database server (such as Postgres).
+
+Plain JS with no dependencies. `fly` is the owner's tool, not part of the repo, and only the owner deploys
+(`docs/runbook.md`).
 
 ## Verification command
 

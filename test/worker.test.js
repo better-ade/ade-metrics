@@ -193,9 +193,9 @@ test("db_failure_is_503", async () => {
 
 test("never_reads_ip", async () => {
   const src = readdirSync(new URL("src/", ROOT)).map(f => readFileSync(new URL(`src/${f}`, ROOT), "utf8")).join("\n");
-  for (const name of ["cf-connecting-ip", "x-forwarded-for", "x-real-ip", "true-client-ip"]) assert.ok(!src.toLowerCase().includes(name), name);
+  for (const name of ["cf-connecting-ip", "x-forwarded-for", "x-real-ip", "true-client-ip", "fly-client-ip"]) assert.ok(!src.toLowerCase().includes(name), name);
   assert.doesNotMatch(src, /\bcf\b/, "request.cf is never read");
-  assert.doesNotMatch(src, /headers/i, "no header is read");
+  assert.doesNotMatch(src, /\b(headers|headersDistinct|rawHeaders|trailers|rawTrailers|remoteAddress|socket)\b/i, "no header or address is read");   // not headersTimeout
 
   const IP = "203.0.113.7";
   const real = new Request(ORIGIN + "/v1/day", { method: "POST", body: JSON.stringify(day()),

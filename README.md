@@ -1,14 +1,15 @@
 # ade-metrics
 
-The collector for ade's anonymous usage numbers (ade-cli story A57; this repo's story A57b). A Cloudflare Worker
-takes one install's day at `POST /v1/day` and stores it in D1. It stores nothing else.
+The collector for ade's anonymous usage numbers (ade-cli story A57; this repo's story A57b). A small Node server on
+Fly.io takes one install's day at `POST https://metrics.ade.ardata.tech/v1/day` and stores it in a SQLite file. It
+stores nothing else.
 
 ade sends only after its user says yes, once a day; `ade metrics show` prints what it sends.
 
 ## What is stored
 
-Two tables (`migrations/0001_init.sql`). These are all the columns there are for an install's data. wrangler adds its
-own `d1_migrations` table, which holds the migration name and `applied_at` and no data from any install.
+Two tables (`migrations/0001_init.sql`, applied when the server starts). These are all the tables and columns there
+are. Which migrations have run is one number in the file's header (`PRAGMA user_version`).
 
 `install_day`: one row per install and day.
 
@@ -33,10 +34,11 @@ own `d1_migrations` table, which holds the migration name and `applied_at` and n
 | `cache_write` | Tokens written to the prompt cache |
 | `cache_read` | Tokens read from the prompt cache |
 
-**No IP address is kept.** The Worker reads only the request's method, URL and body: no header and none of
-Cloudflare's details about the request, so it never reads the address. The schema has no column for one, and the
-time of the request is not stored either. Logs are off (`[observability] enabled = false` in `wrangler.toml`).
-Cloudflare's network sees each request's address, as any host's does; nothing here reads or keeps it.
+**No IP address is kept.** The collector reads only the request's method, URL and body: no header and not the
+connection's address. It writes no request log; its only output is one line when it starts, and an error if it cannot.
+The schema has no column for an address, and the time of the request is not stored either. Fly's network sees each
+request's address, as any host's does (Fly passes it to the server in a header, which is never read). What Fly itself
+records about requests, and for how long, is Fly's policy, not something this repo controls.
 
 ## What is accepted
 
@@ -50,25 +52,18 @@ Cloudflare's network sees each request's address, as any host's does; nothing he
   - Each usage entry: `hub` is 16 lowercase hex; `model` is `claude-` and 1 to 40 of `a-z`, `0-9`, `.` and `-`, or
     `other`; the four counts are whole numbers from 0 to 10^12. A hub and model pair comes once.
 - 204: stored. Sending the same install and day again replaces that day: its rows are deleted and written again, in
-  one D1 batch.
+  one transaction.
+- 503: nothing was stored, and the day can be sent again. This is also the answer once the database reaches 400 MiB.
+- A request not received within 10 seconds is dropped. Fly sends the machine at most 500 requests at once (`fly.toml`).
+- There is no rate limit by address: that would mean reading addresses. See the runbook, "Limits".
 
-## Deploy (the owner's steps)
+## Deploy, undo and backups
 
-These need `wrangler`, Cloudflare's CLI, on the owner's machine. It is not a dependency of this repo.
-
-1. Sign in to Cloudflare: `wrangler login`
-2. Make the database: `wrangler d1 create ade-metrics`. Put the `database_id` it prints into `wrangler.toml`, in place
-   of the placeholder.
-3. Apply the migration: `wrangler d1 migrations apply ade-metrics --remote`
-4. Deploy: `wrangler deploy`. It prints the Worker's address, `https://ade-metrics.<account>.workers.dev`. ade's
-   `METRICS_URL` (ade-cli story A57) is that address with `/v1/day` after it.
-5. Leave Logpush unset for this Worker in the Cloudflare dashboard.
-6. Check it: POST the sample day from `.ade/context/collector-v1.md` to the address and expect 204, then run the
-   daily-installs query below. Never run `wrangler tail` on it: live logs show each request's headers.
+The owner's steps, in [docs/runbook.md](docs/runbook.md). Nothing here deploys by itself.
 
 ## Reading the numbers
 
-Run a query with `wrangler d1 execute ade-metrics --remote --command "<query>"`.
+On the machine (`fly ssh console`), run `node /app/scripts/query.js "<query>"`. It opens the database read-only.
 
 Daily installs:
 
@@ -91,6 +86,8 @@ ORDER BY day, model;
 
 ## Tests
 
-`npm test`, on Node 24. There is nothing to install: the repo has no dependencies. The tests give the Worker a fake
-`env.DB` that records each `prepare`, `bind` and `batch` and runs the batch on Node's built-in SQLite, loaded with the
-real migration.
+`npm test`, on Node 24. There is nothing to install: the repo has no dependencies. The handler's tests give it a fake
+`env.DB`; the others run the real server and `env.DB` (`src/db.js`) over temporary SQLite files. CI also builds the
+image and takes one day through it.
+
+To run it here: `DB_PATH=./local.db npm start`.
