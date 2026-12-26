@@ -21,8 +21,8 @@ kill_signal = "SIGTERM"
 
   [http_service.concurrency]
     type = "requests"
-    soft_limit = 40
-    hard_limit = 50
+    soft_limit = 400
+    hard_limit = 500
 
 [checks.tcp]
   type = "tcp"   # no health path: the contract serves POST /v1/day alone
@@ -32,4 +32,4 @@ kill_signal = "SIGTERM"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "256mb"
+  memory = "512mb"

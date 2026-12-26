@@ -49,15 +49,15 @@ test("fly_config_is_one_small_machine_with_a_volume", () => {
   has("[env]", 'DB_PATH = "/data/collector.db"', 'PORT = "8080"');
   has("[mounts]", 'source = "ade_metrics_data"', 'destination = "/data"', "snapshot_retention = 14");
   has("[http_service]", "internal_port = 8080", "force_https = true", 'auto_stop_machines = "off"', "min_machines_running = 1");
-  has("[http_service.concurrency]", 'type = "requests"', "hard_limit = 50");
+  has("[http_service.concurrency]", 'type = "requests"', "soft_limit = 400", "hard_limit = 500");
   has("[checks.tcp]", 'type = "tcp"', "port = 8080");   // no health path: the contract serves POST /v1/day alone
-  has("[[vm]]", 'size = "shared-cpu-1x"', 'memory = "256mb"');
+  has("[[vm]]", 'size = "shared-cpu-1x"', 'memory = "512mb"');
   for (const gone of ["wrangler.toml"]) assert.ok(!existsSync(new URL(`../${gone}`, import.meta.url)), `${gone} is removed`);
 });
 
 test("image_has_the_code_and_installs_nothing", () => {
   const docker = lines("Dockerfile");
-  assert.equal(docker[0], "FROM node:24-alpine");
+  assert.match(docker[0], /^FROM node:24-alpine@sha256:[0-9a-f]{64}$/, "pinned");
   for (const folder of ["src", "migrations", "scripts"]) assert.ok(docker.includes(`COPY ${folder} ./${folder}`), folder);
   assert.ok(!docker.some(l => /^RUN\b|^ADD\b|^COPY \. /.test(l)), "no install step, no whole-folder copy");
   assert.ok(docker.includes('CMD ["node", "--disable-warning=ExperimentalWarning", "src/server.js"]'));
@@ -78,8 +78,10 @@ test("readme", () => {
   const runbook = read("docs/runbook.md");
   for (const step of ["fly apps create ade-metrics", "fly volumes create ade_metrics_data", "fly deploy --ha=false",
     "fly certs add metrics.ade.ardata.tech", "fly releases --image", "fly deploy --image", "fly scale count 0",
-    "fly volumes snapshots list", "--snapshot-id", "node /app/scripts/backup.js", "fly ssh sftp get"])
+    "fly volumes snapshots list", "--snapshot-id", "node /app/scripts/backup.js", "fly ssh sftp get", "rm -f /data/backup.db",
+    "node /app/scripts/delete.js day", "node /app/scripts/delete.js install"])
     assert.ok(runbook.includes(step), `runbook step: ${step}`);
+  assert.doesNotMatch(runbook, /fly scale count 1/, "from zero machines only a deploy brings one back");
 
   const queries = [...readme.matchAll(/```sql\n([\s\S]*?)```/g)].map(m => m[1].replace(/\s+/g, " "));
   assert.ok(queries.some(q => /COUNT\(/.test(q) && /FROM install_day/.test(q) && /GROUP BY day\b/.test(q)), "a query for daily installs");

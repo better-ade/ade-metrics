@@ -54,7 +54,7 @@ records about requests, and for how long, is Fly's policy, not something this re
 - 204: stored. Sending the same install and day again replaces that day: its rows are deleted and written again, in
   one transaction.
 - 503: nothing was stored, and the day can be sent again. This is also the answer once the database reaches 400 MiB.
-- A request not received within 10 seconds is dropped. Fly sends the machine at most 50 requests at once (`fly.toml`).
+- A request not received within 10 seconds is dropped. Fly sends the machine at most 500 requests at once (`fly.toml`).
 - There is no rate limit by address: that would mean reading addresses. See the runbook, "Limits".
 
 ## Deploy, undo and backups

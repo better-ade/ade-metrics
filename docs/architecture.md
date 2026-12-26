@@ -11,7 +11,7 @@ allow-list and stores it in two tables. Nothing else is served or stored: no IP 
 - `src/server.js`: the process: hand the volume to the `node` user, open the database, listen, stop cleanly.
 - `scripts/`: read-only queries and a backup copy, run on the machine.
 - `migrations/0001_init.sql`: the schema, `install_day` and `usage_day`.
-- `Dockerfile`, `fly.toml`: one `shared-cpu-1x` machine, 256 MB, never stopped, volume at `/data`.
+- `Dockerfile`, `fly.toml`: one `shared-cpu-1x` machine, 512 MB (not load-tested in a container), never stopped, volume at `/data`.
 - `test/`: `node --test`.
 - `.ade/context/collector-v1.md`: the contract ade-cli sends to.
 

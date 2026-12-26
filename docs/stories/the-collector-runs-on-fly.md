@@ -18,6 +18,7 @@ HTTP contract and what is stored do not change.
 7. A backup copies a running database and never overwrites; a query cannot write.
 8. `fly.toml`, `Dockerfile`, README and runbook describe one small machine and a volume, with deploy and undo steps.
 9. The verification command passes.
+10. Made-up rows can be deleted by day or by install, also from a full database, and only when asked with `--yes`.
 
 ## Out of scope
 Accounts, hub backups, a dashboard, rate limiting by address, deploying, DNS.
