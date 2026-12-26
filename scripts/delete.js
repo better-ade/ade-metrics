@@ -12,27 +12,35 @@ if (!Object.hasOwn(FORM, by) || !FORM[by].test(value ?? "") || (yes !== undefine
 const path = process.env.DB_PATH || "/data/collector.db";
 const read = new DatabaseSync(path, { readOnly: true });   // a missing database fails here, so none is made
 const count = (table) => read.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${by} = ?`).get(value).n;
-const report = `${count("install_day")} install days, ${count("usage_day")} usage rows`;
+const report = [`${count("install_day")} install days, ${count("usage_day")} usage rows`,
+  `${count("ping_day")} ping reports, ${count("ping_count")} ping counts`];
 read.close();
 if (!yes) {
-  console.log(`${report} would be deleted; add --yes to delete them`);
+  for (const line of report) console.log(`${line} would be deleted; add --yes to delete them`);
   process.exit(0);
 }
 
 const db = new DatabaseSync(path);
 db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL");
-const next = db.prepare(`SELECT install, day FROM install_day WHERE ${by} = ? AND (install, day) > (?, ?) ORDER BY install, day LIMIT 100`);
-const drop = ["usage_day", "install_day"].map((table) => db.prepare(`DELETE FROM ${table} WHERE install = ? AND day = ?`));
-let installDays = 0, usageRows = 0;
-for (let last = ["", ""], rows; (rows = next.all(value, ...last)).length;) {
-  db.exec("BEGIN IMMEDIATE");   // one step, one transaction: a day is never left half deleted
-  for (const { install, day } of rows) {
-    usageRows += Number(drop[0].run(install, day).changes);
-    installDays += Number(drop[1].run(install, day).changes);
+
+// Deletes from a table of one row per key, and its child table, 100 keys at a time. Returns [child rows, rows].
+function sweep(parent, child, key) {
+  const columns = key.join(", "), marks = key.map(() => "?").join(", ");
+  const next = db.prepare(`SELECT ${columns} FROM ${parent} WHERE ${by} = ? AND (${columns}) > (${marks}) ORDER BY ${columns} LIMIT 100`);
+  const drop = [child, parent].map((table) => db.prepare(`DELETE FROM ${table} WHERE ${key.map((c) => `${c} = ?`).join(" AND ")}`));
+  const deleted = [0, 0];
+  for (let last = key.map(() => ""), rows; (rows = next.all(value, ...last)).length;) {
+    db.exec("BEGIN IMMEDIATE");   // one step, one transaction: a report is never left half deleted
+    for (const row of rows) drop.forEach((statement, i) => { deleted[i] += Number(statement.run(...key.map((c) => row[c])).changes); });
+    db.exec("COMMIT");
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    last = key.map((c) => rows.at(-1)[c]);
   }
-  db.exec("COMMIT");
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  last = [rows.at(-1).install, rows.at(-1).day];
+  return deleted;
 }
-db.close();
+
+const [usageRows, installDays] = sweep("install_day", "usage_day", ["install", "day"]);
 console.log(`${installDays} install days, ${usageRows} usage rows deleted`);
+const [pingCounts, pingReports] = sweep("ping_day", "ping_count", ["install", "day", "app"]);
+console.log(`${pingReports} ping reports, ${pingCounts} ping counts deleted`);
+db.close();

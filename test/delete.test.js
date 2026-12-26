@@ -73,3 +73,39 @@ test("delete_works_on_a_full_database_and_leaves_no_long_log", async () => {
   assert.equal(await send(db, A, "2026-12-02", 200), 204, "the server takes days again, without a restart");
   db.close();
 });
+
+const sendPing = async (db, install, day, app = "brain") => (await worker.fetch(new Request("http://collector/v1/ping",
+  { method: "POST", body: JSON.stringify({ v: 1, install, app, version: "1.0.0", os: "linux", os_version: "6.8", arch: "x86_64",
+    day, counts: app === "brain" ? { hubs: 1, tickets: 2 } : { launches: 1, splits: 2 } }) }), { DB: db })).status;
+const pings = async (path) => [await count(path, "ping_day"), await count(path, "ping_count")];
+
+test("delete_covers_pings_by_day_and_by_install", async () => {
+  const { path, db } = open();
+  for (const install of [A, B]) for (const day of ["2026-12-01", "2026-12-02"]) for (const app of ["brain", "terminal"])
+    assert.equal(await sendPing(db, install, day, app), 204);
+  assert.equal(await send(db, A, "2026-12-01"), 204);
+
+  const dry = run(path, "day", "2026-12-01");
+  assert.match(dry.stdout, /1 install days, 2 usage rows would be deleted/, dry.stderr);
+  assert.match(dry.stdout, /4 ping reports, 8 ping counts would be deleted/);
+  assert.deepEqual(await pings(path), [8, 16], "without --yes nothing is deleted");
+
+  assert.match(run(path, "day", "2026-12-01", "--yes").stdout, /4 ping reports, 8 ping counts deleted/);
+  assert.deepEqual(await pings(path), [4, 8]);
+  assert.match(run(path, "install", A, "--yes").stdout, /2 ping reports, 4 ping counts deleted/);
+  assert.deepEqual(await pings(path), [2, 4], "the other install stays");
+  db.close();
+});
+
+test("delete_takes_pings_out_of_a_full_database_in_steps", async () => {
+  const { path, db } = open({ maxBytes: 1024 * 1024 });
+  let n = 0;
+  while (await sendPing(db, n.toString(16).padStart(32, "0"), "2026-12-01") === 204) n++;
+  assert.ok(n > 100, `more than one step of the script: ${n}`);
+  const out = run(path, "day", "2026-12-01", "--yes");
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, new RegExp(`${n} ping reports, ${n * 2} ping counts deleted`));
+  assert.deepEqual(await pings(path), [0, 0]);
+  assert.equal(await sendPing(db, A, "2026-12-02"), 204);
+  db.close();
+});

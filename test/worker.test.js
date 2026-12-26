@@ -9,7 +9,7 @@ import worker from "../src/index.js";
 import { isV1 } from "../src/v1.js";
 
 const ROOT = new URL("../", import.meta.url);
-const MIGRATION = readFileSync(new URL("migrations/0001_init.sql", ROOT), "utf8");
+const MIGRATION = readdirSync(new URL("migrations/", ROOT)).sort().map(f => readFileSync(new URL(`migrations/${f}`, ROOT), "utf8")).join("\n");
 const CONTRACT = readFileSync(new URL(".ade/context/collector-v1.md", ROOT), "utf8");
 const ORIGIN = "https://ade-metrics.example.workers.dev";
 const INSTALL = "7c1f0b9e4a2d4c6e8f10a3b5c7d9e1f2";
