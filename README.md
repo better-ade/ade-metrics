@@ -1,14 +1,17 @@
 # ade-metrics
 
-The collector for ade's anonymous usage numbers (ade-cli story A57; this repo's story A57b). A small Node server on
-Fly.io takes one install's day at `POST https://metrics.ade.ardata.tech/v1/day` and stores it in a SQLite file. It
-stores nothing else.
+The collector for ade's anonymous usage numbers. A small Node server on Fly.io stores two kinds of report in a SQLite
+file, and nothing else:
 
-ade sends only after its user says yes, once a day; `ade metrics show` prints what it sends.
+- `POST https://metrics.ade.ardata.tech/v1/day`: ade's day (ade-cli story A57; this repo's story A57b). ade sends only
+  after its user says yes, once a day; `ade metrics show` prints what it sends.
+- `POST https://metrics.ade.ardata.tech/v1/ping`: one day of counts from ADE Terminal, ADE Computer or ADE Brain. The
+  contract, including the consent rules each product follows, is
+  [.ade/context/collector-ping.md](.ade/context/collector-ping.md).
 
 ## What is stored
 
-Two tables (`migrations/0001_init.sql`, applied when the server starts). These are all the tables and columns there
+Four tables (`migrations/`, applied when the server starts). These are all the tables and columns there
 are. Which migrations have run is one number in the file's header (`PRAGMA user_version`).
 
 `install_day`: one row per install and day.
@@ -34,6 +37,26 @@ are. Which migrations have run is one number in the file's header (`PRAGMA user_
 | `cache_write` | Tokens written to the prompt cache |
 | `cache_read` | Tokens read from the prompt cache |
 
+`ping_day`: one row per install, day and product.
+
+| Column | What it holds |
+|---|---|
+| `install` | A random ID, 32 hex, one per product, so products cannot be linked by it |
+| `day` | The UTC day the report is for, `YYYY-MM-DD` |
+| `app` | `terminal`, `computer` or `brain` |
+| `version` | The product's version, such as `0.3.1` |
+| `os` | `macos`, `linux` or `windows` |
+| `os_version` | The system's version, `N` or `N.N` |
+| `arch` | `x86_64`, `arm64` or `other` |
+
+`ping_count`: one row per count in a report. A count the product did not send has no row (it is not a 0).
+
+| Column | What it holds |
+|---|---|
+| `install`, `day`, `app` | As above |
+| `metric` | One of the app's listed keys, such as `launches` |
+| `n` | A whole number from 0 to 1000000 |
+
 **No IP address is kept.** The collector reads only the request's method, URL and body: no header and not the
 connection's address. It writes no request log; its only output is one line when it starts, and an error if it cannot.
 The schema has no column for an address, and the time of the request is not stored either. Fly's network sees each
@@ -42,7 +65,7 @@ records about requests, and for how long, is Fly's policy, not something this re
 
 ## What is accepted
 
-- `POST /v1/day` only. Anything else: 404.
+- `POST /v1/day` and `POST /v1/ping` only. Anything else: 404.
 - A body of at most 65536 bytes. Past that: 413. A day of 200 usage entries, the most there can be, fits.
 - Exactly the v1 keys, with valid values. Anything else refuses the whole body with 400, and nothing is written:
   nothing is trimmed.
@@ -51,8 +74,10 @@ records about requests, and for how long, is Fly's policy, not something this re
   - `os` is one of a short allow-list: `macos` or `linux`, the values ade sends. Any other value is refused.
   - Each usage entry: `hub` is 16 lowercase hex; `model` is `claude-` and 1 to 40 of `a-z`, `0-9`, `.` and `-`, or
     `other`; the four counts are whole numbers from 0 to 10^12. A hub and model pair comes once.
-- 204: stored. Sending the same install and day again replaces that day: its rows are deleted and written again, in
-  one transaction.
+- `/v1/ping` takes exactly the keys `v`, `install`, `app`, `version`, `os`, `os_version`, `arch`, `day` and `counts`,
+  and in `counts` only the keys listed for that `app`, else 400. The body limit, timeouts and 503 are the same.
+- 204: stored. Sending the same install and day again (for a ping: the same install, day and app) replaces it: its
+  rows are deleted and written again, in one transaction.
 - 503: nothing was stored, and the day can be sent again. This is also the answer once the database reaches 400 MiB.
 - A request not received within 10 seconds is dropped. Fly sends the machine at most 500 requests at once (`fly.toml`).
 - There is no rate limit by address: that would mean reading addresses. See the runbook, "Limits".
@@ -82,6 +107,24 @@ SELECT day, model, SUM(input) AS input, SUM(output) AS output,
 FROM usage_day
 GROUP BY day, model
 ORDER BY day, model;
+```
+
+Daily installs per product:
+
+```sql
+SELECT day, app, COUNT(*) AS installs
+FROM ping_day
+GROUP BY day, app
+ORDER BY day, app;
+```
+
+The counts, and how many installs sent each:
+
+```sql
+SELECT day, app, metric, SUM(n) AS total, COUNT(*) AS installs
+FROM ping_count
+GROUP BY day, app, metric
+ORDER BY day, app, metric;
 ```
 
 ## Tests

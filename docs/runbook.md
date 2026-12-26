@@ -29,6 +29,16 @@ fly logs --no-tail   # the start line; nothing about any request from the collec
 
 The sample day has an all-zero `install`, so it is easy to leave out of a count.
 
+The same for `/v1/ping`, with the sample in `.ade/context/collector-ping.md`:
+
+```sh
+sed -n '/```json/,/```$/p' .ade/context/collector-ping.md | sed '1d;$d' \
+  | curl -s -o /dev/null -w '%{http_code}\n' --data-binary @- https://metrics.ade.ardata.tech/v1/ping   # 204
+fly ssh console -C 'node /app/scripts/query.js "SELECT day, app, COUNT(*) AS n FROM ping_day GROUP BY day, app"'
+```
+
+A release that adds a migration applies it when it starts: take a backup (below) before deploying it.
+
 ## Undo
 
 | What | How |
@@ -67,7 +77,8 @@ Restoring a snapshot also loses the real days since it was taken, so delete the 
 1. Take a backup and copy it out (above).
 2. Free the space a leftover copy holds: `fly ssh console -C 'rm -f /data/backup.db'`
 3. Find the rows: `fly ssh console -C 'node /app/scripts/query.js "SELECT day, COUNT(*) AS n FROM install_day GROUP BY day"'`
-4. Count, then delete, one day or one install at a time:
+4. Count, then delete, one day or one install at a time. It covers days and pings (each product has its own install
+   ID):
 
 ```sh
 fly ssh console -C 'node /app/scripts/delete.js day 2026-12-01'            # only counts
@@ -75,17 +86,17 @@ fly ssh console -C 'node /app/scripts/delete.js day 2026-12-01 --yes'
 fly ssh console -C 'node /app/scripts/delete.js install <32 hex> --yes'
 ```
 
-`day` deletes every install's numbers for that day, real ones too: an install does not resend a day already answered
-204. The collector keeps running. The file does not shrink, but the freed space takes new days again. There is no undo
+`day` deletes every install's numbers and pings for that day, real ones too: an install does not resend a day already
+answered 204. The collector keeps running. The file does not shrink, but the freed space takes new days again. There is no undo
 but the backup.
 
 ## Limits
 
 What bounds abuse: bodies of at most 65536 bytes, 200 entries, a 10 second request timeout, 500 requests at once
-(`fly.toml`) and a 400 MiB database. Anyone can post made-up installs, because the endpoint has no key, as ade is
-public. There is no rate limit by address. A flood can therefore fill the database to its cap, after which every new
+(`fly.toml`) and a 400 MiB database. Anyone can post made-up installs, to either endpoint, because they have no key, as ade is
+public. Both share the one database, so a flood of one stops the other. There is no rate limit by address. A flood can therefore fill the database to its cap, after which every new
 day is a 503 until rows are removed, or keep the one machine too busy for real senders. To spot it, watch the daily
-install count for a jump. To remove made-up rows, see below. The machine has 512 MB of memory;
+install count for a jump (`install_day` and `ping_day`). To remove made-up rows, see below. The machine has 512 MB of memory;
 how much a flood takes in the container is not tested.
 
 One machine and one volume: a deploy, a machine restart or a host failure stops the collector for a while. ade keeps

@@ -42,3 +42,14 @@ test("query_reads_and_cannot_write", async () => {
   assert.equal(run("query.js", path, "SELECT COUNT(*) AS n FROM install_day").stdout, '{"n":1}\n');
   db.close();
 });
+
+test("query_reads_pings_and_cannot_write_them", async () => {
+  const { path, db } = await filled();
+  await db.batch([db.prepare("INSERT INTO ping_day VALUES (?, ?, ?, ?, ?, ?, ?)").bind("0".repeat(32), "2026-12-07", "brain", "1.0.0", "linux", "6.8", "arm64"),
+    db.prepare("INSERT INTO ping_count VALUES (?, ?, ?, ?, ?)").bind("0".repeat(32), "2026-12-07", "brain", "hubs", 2)]);
+  const read = run("query.js", path, "SELECT app, metric, SUM(n) AS n FROM ping_count GROUP BY app, metric");
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(read.stdout, '{"app":"brain","metric":"hubs","n":2}\n');
+  for (const table of ["ping_day", "ping_count"]) assert.notEqual(run("query.js", path, `DELETE FROM ${table}`).status, 0, table);
+  db.close();
+});

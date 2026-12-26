@@ -1,7 +1,7 @@
 // The collector on Fly, AC 2, 3 and 6: env.DB over a SQLite file, the schema applied on start, and the size cap.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,8 +26,8 @@ test("db_applies_the_schema_once_and_keeps_the_data_over_a_restart", async () =>
   assert.equal((await send(db, day({ day: "2026-12-08" }))).status, 204);
   db.close();
   assert.deepEqual(read(path, "SELECT day FROM install_day ORDER BY day"), [{ day: "2026-12-07" }, { day: "2026-12-08" }]);
-  assert.deepEqual(read(path, "SELECT name FROM sqlite_schema ORDER BY name"), [{ name: "install_day" }, { name: "usage_day" }]);
-  assert.deepEqual(read(path, "PRAGMA user_version"), [{ user_version: 1 }]);
+  assert.deepEqual(read(path, "SELECT name FROM sqlite_schema ORDER BY name"), [{ name: "install_day" }, { name: "ping_count" }, { name: "ping_day" }, { name: "usage_day" }]);
+  assert.deepEqual(read(path, "PRAGMA user_version"), [{ user_version: 2 }]);
   assert.deepEqual(read(path, "PRAGMA journal_mode"), [{ journal_mode: "wal" }]);
 });
 
@@ -74,4 +74,17 @@ test("db_a_full_database_is_503_and_keeps_what_it_had", async () => {
   assert.equal(read(path, "SELECT * FROM usage_day").length, 1 + 200 * stored);
   assert.equal((await send(db, day({ usage: [] }))).status, 204, "a resend that frees rows still works");
   db.close();
+});
+
+test("db_adds_the_ping_tables_to_a_database_that_has_days", () => {
+  const path = join(dir(), "c.db"), first = dir();
+  writeFileSync(join(first, "0001_init.sql"), readFileSync(new URL("../migrations/0001_init.sql", import.meta.url)));
+  const old = new DatabaseSync(path);   // as the collector before /v1/ping left it
+  migrate(old, pathToFileURL(first + "/"));
+  old.prepare(INSERT).run(INSTALL, "2026-12-07", "0.2.22", "linux", 3);
+  old.close();
+  openDB(path).close();
+  assert.deepEqual(read(path, "PRAGMA user_version"), [{ user_version: 2 }]);
+  assert.deepEqual(read(path, "SELECT hubs FROM install_day"), [{ hubs: 3 }]);
+  assert.deepEqual(read(path, "SELECT COUNT(*) AS n FROM ping_day"), [{ n: 0 }]);
 });
