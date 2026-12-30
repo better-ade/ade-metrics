@@ -16,10 +16,12 @@ import { createServer } from "../src/http.js";
 const dir = () => mkdtempSync(join(tmpdir(), "ade-metrics-"));
 const INSTALL = "7c1f0b9e4a2d4c6e8f10a3b5c7d9e1f2";
 const day = (over = {}) => ({ v: 1, install: INSTALL, ade: "0.2.22", os: "macos", day: "2026-12-07", hubs: 1, usage: [], ...over });
+const now = () => Date.parse("2026-12-08T12:00:00Z");   // the collector's clock, but for the real process
+const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 10);
 const IP = "203.0.113.7";
 
 async function serve(t, options, db = openDB(join(dir(), "c.db"))) {
-  const server = createServer({ DB: db }, options);
+  const server = createServer({ DB: db, now }, options);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => { server.closeAllConnections(); server.close(); db.close(); });
@@ -104,7 +106,7 @@ test("process_starts_with_the_schema_logs_no_request_and_stops_cleanly", async (
   const root = dir(), path = join(root, "c.db");
   let p = await start(t, path);
   const sneaky = { "fly-client-ip": IP, "x-forwarded-for": IP, forwarded: `for=${IP}`, "user-agent": "curl/8.7.1" };
-  assert.equal((await call(p.port, { body: JSON.stringify(day()), headers: sneaky })).status, 204);
+  assert.equal((await call(p.port, { body: JSON.stringify(day({ day: yesterday() })), headers: sneaky })).status, 204);
   assert.equal((await call(p.port, { body: `{"ip":"${IP}"}`, headers: sneaky })).status, 400);
   assert.equal((await call(p.port, { method: "GET", path: `/${IP}`, headers: sneaky })).status, 404);
   for (const name of readdirSync(root)) assert.ok(!readFileSync(join(root, name)).includes(IP), `${name} holds no address`);

@@ -6,13 +6,14 @@ keeps sending `/v1/day` (`collector-v1.md`).
 
 ## Request
 
-- Endpoint: `POST https://metrics.ade.ardata.tech/v1/ping`. Any other method or path: 404.
+- Endpoint: `POST https://ade-metrics.fly.dev/v1/ping`. Any other method or path: 404.
 - Body: UTF-8 JSON, at most 65536 bytes (413 past it).
 - Keys: exactly `v, install, app, version, os, os_version, arch, day, counts`, all required. Else 400.
 - Values, else 400:
   - `v` 1; `install` 32 lowercase hex, random, one per product; `app` `terminal`, `computer` or `brain`;
     `version` `N.N.N` (1 to 4 digits each, no suffix); `os` `macos`, `linux` or `windows`;
     `os_version` `N` or `N.N` (1 to 4 digits each); `arch` `x86_64`, `arm64` or `other`; `day` a real date, `YYYY-MM-DD`.
+    `day` must also be from 10 days back to 1 day ahead of the collector's UTC date.
   - `counts` an object, may be `{}`; each value a whole number from 0 to 1000000; each key listed for the `app`:
 
 | `app` | Keys `counts` may have |
@@ -24,7 +25,7 @@ keeps sending `/v1/day` (`collector-v1.md`).
 - A refused body writes nothing; nothing is trimmed. A new key or value needs a collector release first: until then the
   whole report is refused.
 - 204: stored. A resend of the same `install`, `day` and `app` replaces that report, in one transaction.
-- 503: nothing was stored (database failed or at its 400 MiB cap); the report can be sent again.
+- 503: nothing was stored (database failed, at its 400 MiB cap, or grown by its daily limit of 20 MiB); the report can be sent again.
 - Stored: `ping_day(install, day, app, version, os, os_version, arch)` and `ping_count(install, day, app, metric, n)`.
   No IP address, header or request time.
 
@@ -41,6 +42,7 @@ keeps sending `/v1/day` (`collector-v1.md`).
 ## Sample
 
 The deploy check in `docs/runbook.md` sends it; its all-zero install is easy to find.
+Its `day` is fixed here; the check sends it with today's date.
 
 ```json
 {"v": 1, "install": "00000000000000000000000000000000", "app": "terminal", "version": "0.1.0", "os": "macos",

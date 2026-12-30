@@ -3,9 +3,9 @@
 The collector for ade's anonymous usage numbers. A small Node server on Fly.io stores two kinds of report in a SQLite
 file, and nothing else:
 
-- `POST https://metrics.ade.ardata.tech/v1/day`: ade's day (ade-cli story A57; this repo's story A57b). ade sends only
+- `POST https://ade-metrics.fly.dev/v1/day`: ade's day (ade-cli story A57; this repo's story A57b). ade sends only
   after its user says yes, once a day; `ade metrics show` prints what it sends.
-- `POST https://metrics.ade.ardata.tech/v1/ping`: one day of counts from ADE Terminal, ADE Computer or ADE Brain. The
+- `POST https://ade-metrics.fly.dev/v1/ping`: one day of counts from ADE Terminal, ADE Computer or ADE Brain. The
   contract, including the consent rules each product follows, is
   [.ade/context/collector-ping.md](.ade/context/collector-ping.md).
 
@@ -59,7 +59,8 @@ are. Which migrations have run is one number in the file's header (`PRAGMA user_
 
 **No IP address is kept.** The collector reads only the request's method, URL and body: no header and not the
 connection's address. It writes no request log; its only output is one line when it starts, and an error if it cannot.
-The schema has no column for an address, and the time of the request is not stored either. Fly's network sees each
+The schema has no column for an address, and the time of the request is not stored either:
+the collector reads its clock only to refuse days outside a window and to limit how much it stores in a day. Fly's network sees each
 request's address, as any host's does (Fly passes it to the server in a header, which is never read). What Fly itself
 records about requests, and for how long, is Fly's policy, not something this repo controls.
 
@@ -71,6 +72,7 @@ records about requests, and for how long, is Fly's policy, not something this re
   nothing is trimmed.
   - `v` is 1; `install` is 32 lowercase hex; `ade` is a version such as `0.2.22`; `day` is a real date, `YYYY-MM-DD`;
     `hubs` is a whole number from 0 to 1000; `usage` is a list of at most 200 entries, and may be empty.
+  - `day` is from 10 days back to 1 day ahead of the collector's UTC date, on both endpoints.
   - `os` is one of a short allow-list: `macos` or `linux`, the values ade sends. Any other value is refused.
   - Each usage entry: `hub` is 16 lowercase hex; `model` is `claude-` and 1 to 40 of `a-z`, `0-9`, `.` and `-`, or
     `other`; the four counts are whole numbers from 0 to 10^12. A hub and model pair comes once.

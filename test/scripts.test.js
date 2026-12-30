@@ -1,7 +1,7 @@
 // The collector on Fly, AC 7: reading the numbers and copying the database while the server has it open.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -51,5 +51,61 @@ test("query_reads_pings_and_cannot_write_them", async () => {
   assert.equal(read.status, 0, read.stderr);
   assert.equal(read.stdout, '{"app":"brain","metric":"hubs","n":2}\n');
   for (const table of ["ping_day", "ping_count"]) assert.notEqual(run("query.js", path, `DELETE FROM ${table}`).status, 0, table);
+  db.close();
+});
+
+const DAY = "INSERT INTO install_day VALUES (?, ?, ?, ?, ?)";
+const hubs = (path) => { const s = new DatabaseSync(path, { readOnly: true }); try { return s.prepare("SELECT hubs FROM install_day ORDER BY hubs").all().map((r) => r.hubs); } finally { s.close(); } };
+
+test("restore_puts_a_backup_back_under_a_running_server", async () => {
+  const { root, path, db } = await filled(), copy = join(root, "backup.db");
+  assert.equal(run("backup.js", path, copy).status, 0);
+  for (let i = 0; i < 300; i++) await db.batch([db.prepare(DAY).bind(String(i).padStart(32, "a"), "2026-12-08", "0.2.22", "linux", 9)]);
+
+  const dry = run("restore.js", path, copy);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /301 install days[^\n]*now[\s\S]*1 install days[^\n]*backup[\s\S]*--yes/);
+  assert.equal(hubs(path).length, 301, "without --yes nothing changes");
+
+  const out = run("restore.js", path, copy, "--yes");
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(hubs(path), [3]);
+  await db.batch([db.prepare(DAY).bind("b".repeat(32), "2026-12-08", "0.2.22", "linux", 4)]);   // the open server goes on
+  db.close();
+  assert.deepEqual(hubs(path), [3, 4]);
+  const sql = new DatabaseSync(path);
+  assert.equal(sql.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  assert.equal(sql.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+  sql.close();
+});
+
+test("restore_brings_an_older_backup_up_to_this_schema", async () => {
+  const { root, path, db } = await filled(), copy = join(root, "old.db"), old = new DatabaseSync(copy);
+  old.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8") + "PRAGMA user_version = 1");
+  old.prepare(DAY).run("c".repeat(32), "2026-12-01", "0.2.22", "linux", 7);
+  old.close();
+  const out = run("restore.js", path, copy, "--yes");
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(hubs(path), [7]);
+  await db.batch([db.prepare("INSERT INTO ping_day VALUES (?, ?, ?, ?, ?, ?, ?)").bind("0".repeat(32), "2026-12-07", "brain", "1.0.0", "linux", "6.8", "arm64")]);
+  db.close();
+});
+
+test("restore_refuses_what_is_not_a_backup", async () => {
+  const { root, path, db } = await filled();
+  const make = (name, sql) => { const file = join(root, name), s = new DatabaseSync(file); s.exec(sql); s.close(); return file; };
+  writeFileSync(join(root, "text.db"), "not a database, ".repeat(100));
+  const good = join(root, "good.db");
+  assert.equal(run("backup.js", path, good).status, 0);
+  const whole = readFileSync(good);
+  writeFileSync(join(root, "cut.db"), whole.subarray(0, whole.length - 4096));   // a copy that stopped half way
+  for (const args of [[], [join(root, "none.db"), "--yes"], [join(root, "text.db"), "--yes"], [join(root, "cut.db"), "--yes"],
+    [make("empty.db", "PRAGMA user_version = 0"), "--yes"], [make("other.db", "CREATE TABLE x (y); PRAGMA user_version = 2"), "--yes"],
+    [make("newer.db", "PRAGMA user_version = 9999"), "--yes"], [path, "--yes"], [good, "--force"], [good, "--yes", "x"]])
+    assert.notEqual(run("restore.js", path, ...args).status, 0, args.join(" "));
+  assert.ok(!existsSync(join(root, "none.db")), "none is made");
+  assert.notEqual(run("restore.js", join(root, "nolive.db"), good, "--yes").status, 0, "no live database: the wrong path");
+  assert.ok(!existsSync(join(root, "nolive.db")));
+  assert.deepEqual(hubs(path), [3], "the live database is as it was");
   db.close();
 });

@@ -86,9 +86,14 @@ test("readme", () => {
   for (const step of ["fly apps create ade-metrics", "fly volumes create ade_metrics_data", "fly deploy --ha=false",
     "fly certs add metrics.ade.ardata.tech", "fly releases --image", "fly deploy --image", "fly scale count 0",
     "fly volumes snapshots list", "--snapshot-id", "node /app/scripts/backup.js", "fly ssh sftp get", "rm -f /data/backup.db",
-    "node /app/scripts/delete.js day", "node /app/scripts/delete.js install", "collector-ping.md", "/v1/ping", "FROM ping_day"])
+    "node /app/scripts/delete.js day", "node /app/scripts/delete.js install", "collector-ping.md", "/v1/ping", "FROM ping_day",
+    "node /app/scripts/delete.js days", "fly ssh sftp put", "node /app/scripts/restore.js", "https://ade-metrics.fly.dev/v1/day"])
     assert.ok(runbook.includes(step), `runbook step: ${step}`);
   assert.doesNotMatch(runbook, /fly scale count 1/, "from zero machines only a deploy brings one back");
+
+  for (const block of runbook.matchAll(/```sh\n([\s\S]*?)```/g))
+    assert.doesNotMatch(block[1], /metrics\.ade\.ardata\.tech/, "a check never needs the name that has no DNS yet");
+  assert.equal(runbook.match(/s\/2026-12-07\/\$\(date -u \+%F\)\//g)?.length, 2, "each sample is sent with today's date, inside the day window");
 
   const queries = [...readme.matchAll(/```sql\n([\s\S]*?)```/g)].map(m => m[1].replace(/\s+/g, " "));
   assert.ok(queries.some(q => /COUNT\(/.test(q) && /FROM install_day/.test(q) && /GROUP BY day\b/.test(q)), "a query for daily installs");
