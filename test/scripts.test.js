@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { openDB } from "../src/db.js";
@@ -99,6 +99,17 @@ test("restore_refuses_what_is_not_a_backup", async () => {
   assert.equal(run("backup.js", path, good).status, 0);
   const whole = readFileSync(good);
   writeFileSync(join(root, "cut.db"), whole.subarray(0, whole.length - 4096));   // a copy that stopped half way
+  const wider = join(root, "wider.db");   // this release's version number, another schema
+  writeFileSync(wider, whole);
+  make("wider.db", "ALTER TABLE install_day ADD COLUMN ip TEXT");
+  const disorder = join(root, "disorder.db");   // damage that only the integrity check sees: a key out of order
+  make("disorder.db", readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8") + readFileSync(new URL("../migrations/0002_ping.sql", import.meta.url), "utf8")
+    + `PRAGMA user_version = 2; INSERT INTO install_day VALUES ('${"1".repeat(32)}', '2026-12-01', '0.2.22', 'linux', 1), ('${"2".repeat(32)}', '2026-12-01', '0.2.22', 'linux', 1)`);
+  const bytes = readFileSync(disorder);
+  bytes.write("9".repeat(32), bytes.indexOf("1".repeat(32)));
+  writeFileSync(disorder, bytes);
+  assert.match(run("restore.js", path, wider, "--yes").stderr, /its schema is not the live one/);
+  assert.match(run("restore.js", path, disorder, "--yes").stderr, /it is damaged/);
   for (const args of [[], [join(root, "none.db"), "--yes"], [join(root, "text.db"), "--yes"], [join(root, "cut.db"), "--yes"],
     [make("empty.db", "PRAGMA user_version = 0"), "--yes"], [make("other.db", "CREATE TABLE x (y); PRAGMA user_version = 2"), "--yes"],
     [make("newer.db", "PRAGMA user_version = 9999"), "--yes"], [path, "--yes"], [good, "--force"], [good, "--yes", "x"]])
@@ -107,5 +118,32 @@ test("restore_refuses_what_is_not_a_backup", async () => {
   assert.notEqual(run("restore.js", join(root, "nolive.db"), good, "--yes").status, 0, "no live database: the wrong path");
   assert.ok(!existsSync(join(root, "nolive.db")));
   assert.deepEqual(hubs(path), [3], "the live database is as it was");
+  db.close();
+});
+
+test("restore_waits_for_a_busy_server_and_gives_up_cleanly", { timeout: 30_000 }, async () => {
+  const { root, path, db } = await filled(), copy = join(root, "backup.db");
+  assert.equal(run("backup.js", path, copy).status, 0);
+  await db.batch([db.prepare(DAY).bind("d".repeat(32), "2026-12-08", "0.2.22", "linux", 9)]);
+  const restore = (ms) => new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", fileURLToPath(new URL("../scripts/restore.js", import.meta.url)), copy, "--yes"],
+      { env: { ...process.env, DB_PATH: path, RESTORE_WAIT_MS: String(ms) }, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (c) => { stderr += c; });
+    child.on("close", (status) => resolve({ status, stderr }));
+  });
+  const writer = new DatabaseSync(path);
+  writer.exec("BEGIN IMMEDIATE");   // a report being written
+  const never = await restore(300);
+  assert.equal(never.status, 1);
+  assert.equal(never.stderr, "the database is busy: nothing was changed; run it again\n");
+  assert.deepEqual(hubs(path), [3, 9]);
+
+  const waits = restore(20_000);
+  await new Promise((r) => setTimeout(r, 1000));
+  writer.exec("COMMIT");
+  assert.deepEqual(await waits, { status: 0, stderr: "" });
+  assert.deepEqual(hubs(path), [3]);
+  writer.close();
   db.close();
 });

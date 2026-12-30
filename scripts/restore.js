@@ -29,7 +29,20 @@ try {
 console.log(`${count(live)} now`);
 console.log(`${count(copy)} in the backup`);
 if (!yes) { console.log("add --yes to replace what is there now with the backup"); process.exit(0); }
-await backup(copy, path, { rate: 2 ** 30 });   // every page in one step, so one transaction
+
+// Every page in one step, so one transaction. backup() does not wait for a report being written: it fails at once, with
+// SQLite's busy or locked code, or with 0 from Node. So try again until it gets its turn. Any other error is final.
+const giveUp = Date.now() + Number(process.env.RESTORE_WAIT_MS ?? 30_000);
+for (let done = false; !done;) {
+  try {
+    await backup(copy, path, { rate: 2 ** 30 });
+    done = true;
+  } catch (e) {
+    if (![0, 5, 6].includes(e.errcode)) stop(`nothing was changed: ${e.message}`);
+    if (Date.now() > giveUp) stop("the database is busy: nothing was changed; run it again");
+    await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
+  }
+}
 live.exec("PRAGMA wal_checkpoint(TRUNCATE)");
 console.log(`restored: ${count(live)}`);
 copy.close();

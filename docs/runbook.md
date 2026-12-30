@@ -81,8 +81,11 @@ fly ssh console -C 'rm /data/restore.db'
    until the next UTC day. Then run "Check".
 
 The collector keeps running until step 3. A damaged file, one with another schema or one from a newer release is refused;
-a backup from an older schema is brought up to date first. The volume needs free space of about twice the backup's
-size, for the copy and SQLite's log. If it runs out, the live data stays as it was.
+a backup from an older schema is brought up to date first. It waits up to 30 seconds for its
+turn while reports come in; if it says the database is busy, nothing was changed, so run it again. Next to the live
+database, the volume needs free space of about twice the backup's size, for the copy and SQLite's log. If it runs out,
+the live data stays as it was. On the 1 GB volume, a backup and a live database near the 400 MiB cap do not fit
+together: use a snapshot (below).
 
 ### Restore from a snapshot
 

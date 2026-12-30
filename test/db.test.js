@@ -127,6 +127,23 @@ test("db_takes_reports_again_after_a_cleanup_on_the_same_day", async () => {
   db.close();
 });
 
+test("db_a_cleanup_of_older_days_does_not_raise_the_limit", async () => {
+  const path = join(dir(), "c.db"), LIMIT = 64;
+  let clock = Date.parse("2026-12-08T12:00:00Z"), n = 0;
+  const db = openDB(path, { maxDayBytes: LIMIT * 4096, now: () => clock });
+  const flood = async () => { while ((await send(db, day({ install: id(n), usage: BIG }))).status === 204) assert.ok(++n < 1000, "no limit"); };
+  await flood();
+  clock += 864e5;
+  assert.equal((await send(db, day({ install: "f".repeat(32), usage: [] }))).status, 204);   // the new day begins with a full database
+  const other = new DatabaseSync(path);
+  other.exec("DELETE FROM usage_day; DELETE FROM install_day");
+  other.close();
+  const low = pages(path);
+  await flood();
+  assert.ok(pages(path) - low <= LIMIT, `grew ${pages(path) - low} pages`);
+  db.close();
+});
+
 test("db_default_daily_limit_is_a_small_part_of_the_cap", () => {
   assert.equal(MAX_DAY_BYTES, 20 * 1024 * 1024);
   assert.ok(MAX_DB_BYTES / MAX_DAY_BYTES >= 20, "a flood needs 20 days to fill the database");
