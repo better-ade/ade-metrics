@@ -17,6 +17,7 @@ const OPUS = { hub: "a41e09c2b7d35f18", model: "claude-opus-5-5", input: 120345,
 const OTHER = { hub: "0b5d2e7f91c3a468", model: "other", input: 1, output: 2, cache_write: 0, cache_read: 3 };
 
 const day = (over = {}) => ({ v: 1, install: INSTALL, ade: "0.2.22", os: "macos", day: "2026-12-07", hubs: 2, usage: [OPUS, OTHER], ...over });
+const now = () => Date.parse("2026-12-08T12:00:00Z");   // the collector's clock in these tests
 const post = (body, path = "/v1/day", method = "POST") =>
   new Request(ORIGIN + path, { method, body: typeof body === "string" || body instanceof Uint8Array ? body : JSON.stringify(body) });
 
@@ -42,7 +43,7 @@ function fakeDB() {
     columns: table => sql.prepare(`PRAGMA table_info(${table})`).all().map(r => r.name),
   };
 }
-const send = (db, body) => worker.fetch(body instanceof Request ? body : post(body), { DB: db });
+const send = (db, body) => worker.fetch(body instanceof Request ? body : post(body), { DB: db, now });
 const usageRows = (d) => d.usage.map(u => ({ install: d.install, day: d.day, ...u })).sort((a, b) => a.hub.localeCompare(b.hub));
 
 test("accepts_a_day", async () => {
@@ -180,6 +181,23 @@ test("refuses_bad_input", async () => {
   }
   assert.equal(isV1(many(200)), true, "200 entries are a valid day: 201 are refused by the cap alone");
   assert.equal(isV1(many(201)), false);
+});
+
+test("day_window_is_10_days_back_and_1_ahead", async () => {
+  const at = async (clock, d) => {
+    const db = fakeDB();
+    const { status } = await worker.fetch(post(day({ day: d })), { DB: db, now: () => Date.parse(clock) });
+    assert.equal(db.calls.length > 0, status === 204, `${d}: only a day in the window reaches the database`);
+    return status;
+  };
+  for (const [clock, d, status] of [
+    ["2026-12-08T00:00:00Z", "2026-11-28", 204], ["2026-12-08T23:59:59Z", "2026-11-28", 204], ["2026-12-08T12:00:00Z", "2026-11-27", 400],
+    ["2026-12-08T00:00:00Z", "2026-12-09", 204], ["2026-12-08T23:59:59Z", "2026-12-10", 400], ["2026-12-08T12:00:00Z", "0001-01-01", 400],
+    ["2026-12-08T12:00:00Z", "9999-12-31", 400], ["2027-01-03T12:00:00Z", "2026-12-24", 204], ["2028-03-01T12:00:00Z", "2028-02-29", 204],
+  ]) assert.equal(await at(clock, d), status, `${d} at ${clock}`);
+  for (let back = 1; back <= 7; back++)   // every day ade can send, on the real clock (no env.now)
+    assert.equal((await worker.fetch(post(day({ day: new Date(Date.now() - back * 864e5).toISOString().slice(0, 10) })), { DB: fakeDB() })).status, 204);
+  assert.equal((await worker.fetch(post(day({ day: "2020-01-01" })), { DB: fakeDB() })).status, 400);
 });
 
 test("db_failure_is_503", async () => {

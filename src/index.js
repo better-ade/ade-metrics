@@ -1,5 +1,7 @@
 // ade-metrics: POST /v1/day takes one install's day, ade's v1 JSON (story A57b), and POST /v1/ping takes one product's
-// day of counts. Both are stored in env.DB (db.js). Nothing else is served. Only the method, the URL and the body are read: never the address, any other field, or the time.
+// day of counts. Both are stored in env.DB (db.js). Nothing else is served. Only the method, the URL and the body of
+// a request are read: never the address or any other field. The clock is read to refuse days that ade would not send;
+// the time is never stored.
 import { isV1 } from "./v1.js";
 import { isPing } from "./ping.js";
 
@@ -32,6 +34,11 @@ function ping(db, d) {
 }
 const ROUTES = new Map([["/v1/day", [isV1, day]], ["/v1/ping", [isPing, ping]]]);
 
+// A sender goes back 7 days at most. The slack is for clocks that are off. A flood can't spread over other days.
+const DAYS_BACK = 10, DAYS_AHEAD = 1;
+const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+const inWindow = (day, now) => day >= utcDay(now - DAYS_BACK * 864e5) && day <= utcDay(now + DAYS_AHEAD * 864e5);
+
 const reply = (status) => new Response(null, { status });
 
 async function readAtMost(stream, max) {   // the body's bytes, or null once it is past max
@@ -57,10 +64,10 @@ export default {
     if (!body) return reply(413);
     let d;
     try { d = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); } catch { return reply(400); }
-    if (!accepts(d)) return reply(400);   // refused whole: nothing is trimmed
+    if (!accepts(d) || !inWindow(d.day, (env.now ?? Date.now)())) return reply(400);   // refused whole: nothing is trimmed
     try {
       await env.DB.batch(statements(env.DB, d));   // one batch, one transaction: a resend replaces what it sent before
-    } catch { return reply(503); }   // the database failed: the batch wrote nothing, and it can be sent again
+    } catch { return reply(503); }   // the database failed, or is at a limit: the batch wrote nothing, and it can be sent again
     return reply(204);
   },
 };

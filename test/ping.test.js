@@ -19,10 +19,12 @@ const KEYS = {
 const ping = (over = {}) => ({ v: 1, install: INSTALL, app: "terminal", version: "0.3.1", os: "macos", os_version: "15.6",
   arch: "arm64", day: "2026-12-07", counts: { launches: 3, splits: 0 }, ...over });
 
+const now = () => Date.parse("2026-12-12T12:00:00Z");   // the collector's clock in these tests
+
 function open() {
   const path = join(mkdtempSync(join(tmpdir(), "ade-metrics-")), "c.db"), db = openDB(path);
   let batches = 0;
-  const env = { DB: { prepare: (t) => db.prepare(t), batch: (l) => { batches++; return db.batch(l); } } };
+  const env = { DB: { prepare: (t) => db.prepare(t), batch: (l) => { batches++; return db.batch(l); } }, now };
   const send = async (body, path = "/v1/ping", method = "POST") => (await worker.fetch(new Request("http://collector" + path,
     { method, body: method === "GET" ? undefined : typeof body === "string" ? body : JSON.stringify(body) }), env)).status;
   const rows = (query) => { const s = new DatabaseSync(path, { readOnly: true }); try { return s.prepare(query).all().map((r) => ({ ...r })); } finally { s.close(); } };
@@ -91,6 +93,8 @@ test("ping_refuses_bad_input_whole", async () => {
     ["os_version a number", 400, ping({ os_version: 15 })],
     ["arch aarch64", 400, ping({ arch: "aarch64" })],
     ["day Feb 30", 400, ping({ day: "2026-02-30" })],
+    ["day 11 back", 400, ping({ day: "2026-12-01" })],
+    ["day 2 ahead", 400, ping({ day: "2026-12-14" })],
     ["counts null", 400, ping({ counts: null })],
     ["counts an array", 400, ping({ counts: [] })],
     ["count key of another app", 400, ping({ counts: { hubs: 1 } })],

@@ -23,10 +23,10 @@ jobs:
           docker volume create data
           docker run -d --name collector -p 8080:8080 -v data:/data ade-metrics
           for i in $(seq 20); do docker logs collector 2>&1 | grep -q listening && break; sleep 1; done
-          code=$(sed -n '/```json/,/```$/p' .ade/context/collector-v1.md | sed '1d;$d' \
+          code=$(sed -n '/```json/,/```$/p' .ade/context/collector-v1.md | sed '1d;$d' | sed "s/2026-12-07/$(date -u +%F)/" \
             | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/v1/day)
           test "$code" = 204
-          code=$(sed -n '/```json/,/```$/p' .ade/context/collector-ping.md | sed '1d;$d' \
+          code=$(sed -n '/```json/,/```$/p' .ade/context/collector-ping.md | sed '1d;$d' | sed "s/2026-12-07/$(date -u +%F)/" \
             | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1:8080/v1/ping)
           test "$code" = 204
           docker exec collector grep -E '^Uid:[[:space:]]+1000[[:space:]]+1000' /proc/1/status   # the server dropped root

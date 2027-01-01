@@ -7,13 +7,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/index.js";
-import { openDB, migrate } from "../src/db.js";
+import { openDB, migrate, MAX_DB_BYTES, MAX_DAY_BYTES } from "../src/db.js";
 
 const dir = () => mkdtempSync(join(tmpdir(), "ade-metrics-"));
 const INSTALL = "7c1f0b9e4a2d4c6e8f10a3b5c7d9e1f2";
 const day = (over = {}) => ({ v: 1, install: INSTALL, ade: "0.2.22", os: "macos", day: "2026-12-07", hubs: 1,
   usage: [{ hub: "a41e09c2b7d35f18", model: "other", input: 1, output: 2, cache_write: 3, cache_read: 4 }], ...over });
-const send = (db, d) => worker.fetch(new Request("http://collector/v1/day", { method: "POST", body: JSON.stringify(d) }), { DB: db });
+const now = () => Date.parse("2026-12-08T12:00:00Z");   // the handler's clock in these tests
+const send = (db, d) => worker.fetch(new Request("http://collector/v1/day", { method: "POST", body: JSON.stringify(d) }), { DB: db, now });
 const read = (path, query) => { const s = new DatabaseSync(path); try { return s.prepare(query).all().map((r) => ({ ...r })); } finally { s.close(); } };
 const INSERT = "INSERT INTO install_day (install, day, ade, os, hubs) VALUES (?, ?, ?, ?, ?)";
 
@@ -67,7 +68,7 @@ test("db_a_full_database_is_503_and_keeps_what_it_had", async () => {
   const usage = Array.from({ length: 200 }, (_, i) => ({ hub: i.toString(16).padStart(16, "0"), model: "claude-" + "a".repeat(40),
     input: 1e12, output: 1e12, cache_write: 1e12, cache_read: 1e12 }));
   const statuses = [];
-  for (let d = 10; d < 20; d++) statuses.push((await send(db, day({ day: `2026-11-${d}`, usage }))).status);
+  for (let i = 10; i < 20; i++) statuses.push((await send(db, day({ install: `${i}`.repeat(16), usage }))).status);
   assert.ok(statuses.includes(503), `the cap is reached: ${statuses}`);
   const stored = statuses.filter((s) => s === 204).length;
   assert.equal(read(path, "SELECT * FROM install_day").length, 1 + stored, "a refused day left no rows");
@@ -87,4 +88,63 @@ test("db_adds_the_ping_tables_to_a_database_that_has_days", () => {
   assert.deepEqual(read(path, "PRAGMA user_version"), [{ user_version: 2 }]);
   assert.deepEqual(read(path, "SELECT hubs FROM install_day"), [{ hubs: 3 }]);
   assert.deepEqual(read(path, "SELECT COUNT(*) AS n FROM ping_day"), [{ n: 0 }]);
+});
+
+const pages = (path) => { const [a] = read(path, "PRAGMA page_count"), [b] = read(path, "PRAGMA freelist_count"); return a.page_count - b.freelist_count; };
+const id = (i) => i.toString(16).padStart(32, "0");
+const BIG = Array.from({ length: 200 }, (_, i) => ({ hub: i.toString(16).padStart(16, "0"), model: "other", input: 1, output: 1, cache_write: 1, cache_read: 1 }));
+
+test("db_grows_by_a_daily_limit_then_503_until_the_next_day", async () => {
+  const path = join(dir(), "c.db"), LIMIT = 64;
+  let clock = Date.parse("2026-12-08T12:00:00Z"), n = 0;
+  const db = openDB(path, { maxDayBytes: LIMIT * 4096, now: () => clock });
+  const start = pages(path);
+  const flood = async () => { let sent = 0; while ((await send(db, day({ install: id(n), usage: BIG }))).status === 204) { n++; sent++; assert.ok(n < 1000, "no limit"); } return sent; };
+  assert.ok(await flood() > 5, "reports are taken up to the limit");
+  assert.ok(pages(path) - start <= LIMIT, `grew ${pages(path) - start} pages`);
+  assert.equal(read(path, "SELECT * FROM install_day").length, n, "the refused report left no row");
+  assert.equal(read(path, "SELECT * FROM usage_day").length, n * 200);
+  assert.equal((await send(db, day({ install: id(0), usage: BIG }))).status, 204, "a resend needs no new space");
+
+  clock = Date.parse("2026-12-08T23:59:59Z");
+  assert.equal((await send(db, day({ install: id(n), usage: BIG }))).status, 503, "still the same UTC day");
+  clock = Date.parse("2026-12-09T00:00:00Z");
+  const second = pages(path);
+  assert.ok(await flood() > 5, "the next UTC day takes reports again");
+  assert.ok(pages(path) - second <= LIMIT, `grew ${pages(path) - second} pages`);
+  db.close();
+});
+
+test("db_takes_reports_again_after_a_cleanup_on_the_same_day", async () => {
+  const path = join(dir(), "c.db");
+  const db = openDB(path, { maxDayBytes: 64 * 4096, now });
+  let n = 0;
+  while ((await send(db, day({ install: id(n), usage: BIG }))).status === 204) assert.ok(++n < 1000, "no limit");
+  const other = new DatabaseSync(path);   // as scripts/delete.js: its own connection
+  other.exec("DELETE FROM usage_day; DELETE FROM install_day");
+  other.close();
+  assert.equal((await send(db, day({ install: id(n), usage: BIG }))).status, 204);
+  db.close();
+});
+
+test("db_a_cleanup_of_older_days_does_not_raise_the_limit", async () => {
+  const path = join(dir(), "c.db"), LIMIT = 64;
+  let clock = Date.parse("2026-12-08T12:00:00Z"), n = 0;
+  const db = openDB(path, { maxDayBytes: LIMIT * 4096, now: () => clock });
+  const flood = async () => { while ((await send(db, day({ install: id(n), usage: BIG }))).status === 204) assert.ok(++n < 1000, "no limit"); };
+  await flood();
+  clock += 864e5;
+  assert.equal((await send(db, day({ install: "f".repeat(32), usage: [] }))).status, 204);   // the new day begins with a full database
+  const other = new DatabaseSync(path);
+  other.exec("DELETE FROM usage_day; DELETE FROM install_day");
+  other.close();
+  const low = pages(path);
+  await flood();
+  assert.ok(pages(path) - low <= LIMIT, `grew ${pages(path) - low} pages`);
+  db.close();
+});
+
+test("db_default_daily_limit_is_a_small_part_of_the_cap", () => {
+  assert.equal(MAX_DAY_BYTES, 20 * 1024 * 1024);
+  assert.ok(MAX_DB_BYTES / MAX_DAY_BYTES >= 20, "a flood needs 20 days to fill the database");
 });
